@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>海克斯配卡站 · 海克斯大乱斗出装与选卡联动攻略</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="bg-hex-grid" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+  <!-- Top Header -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand" id="brandHome" role="button" tabindex="0">
+        <div class="brand-hex">
+          <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M18 2L32 10V26L18 34L4 26V10L18 2Z" stroke="#c89b3c" stroke-width="2.2" fill="#0d1b2e"/>
+            <path d="M18 8L26.5 13V23L18 28L9.5 23V13L18 8Z" fill="url(#hexGrad)" fill-opacity="0.85"/>
+            <circle cx="18" cy="18" r="3.5" fill="#f0e6d2"/>
+            <defs>
+              <linearGradient id="hexGrad" x1="9" y1="8" x2="27" y2="28" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#00e5ff"/>
+                <stop offset="0.5" stop-color="#c89b3c"/>
+                <stop offset="1" stop-color="#d946ef"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">海克斯配卡站</div>
+          <div class="brand-sub" id="patchBadge">OP.GG 16.24 实测同步 · 海克斯大乱斗</div>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主导航">
+        <button class="nav-btn active" data-tab="builder">
+          <span class="nav-ico">◈</span> 选英雄配卡
+        </button>
+        <button class="nav-btn" data-tab="tree">
+          <span class="nav-ico">⑂</span> 先选卡推演
+        </button>
+        <button class="nav-btn" data-tab="fun">
+          <span class="nav-ico">☄</span> 丢子 / 爽玩榜
+        </button>
+        <button class="nav-btn" data-tab="codex">
+          <span class="nav-ico">☰</span> 海克斯图鉴
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button class="ghost-btn" id="btnPatchInfo" title="版本说明与实时数据源">
+          <span>?</span> 版本与数据
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main App Container -->
+  <main class="app-shell">
+    <!-- TAB 1: Hero Builder & Interactive 4-Round Combo Advisor -->
+    <section class="tab-panel active" id="tab-builder">
+      <div class="builder-layout">
+        <!-- Left Sidebar: Fast Champion Picker -->
+        <aside class="hero-sidebar">
+          <div class="sidebar-top">
+            <div class="search-box">
+              <span class="search-ico">⌕</span>
+              <input type="text" id="heroSearch" placeholder="搜英雄/外号：劲夫、蛮王、EZ、老司机、蛤蟆、寒冰..." autocomplete="off" />
+              <button class="clear-btn" id="clearHeroSearch" title="清空" hidden>×</button>
+            </div>
+            <div class="role-pills" id="roleFilters"></div>
+          </div>
+          <div class="sidebar-meta">
+            <span id="heroCountText">共 0 位英雄</span>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <button class="mini-toggle" id="sortToggleBtn" title="切换排序方式">⇅ 爽玩优先</button>
+              <button class="mini-toggle" id="favOnlyBtn" title="只看收藏">☆ 收藏</button>
+            </div>
+          </div>
+          <div class="hero-list" id="heroList"></div>
+        </aside>
+
+        <!-- Right Main Workspace: Selected Hero + Playstyles + 4-Round Advisor + Items -->
+        <div class="builder-main" id="builderMain"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: First-Card Branching Tree -->
+    <section class="tab-panel" id="tab-tree">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">先选卡推演 · 选了第 1 张，提前看清后面怎么配</h1>
+          <p class="page-desc">不知道选了某张强化卡后下一步抓什么？点击任意流派或具体一张卡，立即展开后续 <strong>S/A/B 级联动卡、避坑卡、同步出装与契合英雄</strong>。</p>
+        </div>
+      </div>
+      <div class="archetype-strip" id="archetypeStrip"></div>
+      <div class="tree-controls">
+        <div class="search-box wide">
+          <span class="search-ico">⌕</span>
+          <input type="text" id="treeCardSearch" placeholder="输入你刚刚拿到的第1张卡（如：珠光护手、炼狱导管、一板一眼、回归基本功、钢化你心）" autocomplete="off" />
+        </div>
+        <div class="tier-filter-group" id="treeTierFilter">
+          <button class="tier-chip active" data-tier="all">全部</button>
+          <button class="tier-chip prismatic" data-tier="prismatic">棱彩</button>
+          <button class="tier-chip gold" data-tier="gold">黄金</button>
+          <button class="tier-chip silver" data-tier="silver">白银</button>
+        </div>
+      </div>
+      <div class="tree-card-picker" id="treeCardPicker"></div>
+      <div class="tree-result" id="treeResult"></div>
+    </section>
+
+    <!-- TAB 3: Fun & Poke Hall of Fame -->
+    <section class="tab-panel" id="tab-fun">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">丢子 / 爽玩黑科技排行榜</h1>
+          <p class="page-desc">集合 AP EZ、AP 寒冰、AP 船长、回归基本功连桶、一板一眼杰斯/盖伦、亮剑男枪、无限蘑菇提莫等最爽套路，点击一键进入配卡器。</p>
+        </div>
+        <div class="fun-filter-group" id="funFilterGroup">
+          <button class="tier-chip active" data-filter="all">全部爽玩</button>
+          <button class="tier-chip" data-filter="poke">☄ 丢子 / AP</button>
+          <button class="tier-chip" data-filter="burst">💥 机制核爆</button>
+          <button class="tier-chip" data-filter="tank">🛡 不死巨神</button>
+          <button class="tier-chip" data-filter="support">✚ 毒瘤奶盾</button>
+        </div>
+      </div>
+      <div class="fun-grid" id="funGrid"></div>
+    </section>
+
+    <!-- TAB 4: Augment Codex -->
+    <section class="tab-panel" id="tab-codex">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">海克斯强化图鉴（2026 精选核心卡池）</h1>
+          <p class="page-desc">点击任意强化卡，可直接跳转到「先选卡推演」查看它的后续完整搭配与避坑提示。</p>
+        </div>
+      </div>
+      <div class="codex-toolbar">
+        <div class="search-box wide">
+          <span class="search-ico">⌕</span>
+          <input type="text" id="codexSearch" placeholder="搜索卡名 / 俗称 / 效果（如：宝石手套、面具、心之钢、大招、雪球）" autocomplete="off" />
+        </div>
+        <div class="tier-filter-group" id="codexTierFilter">
+          <button class="tier-chip active" data-tier="all">全部阶级</button>
+          <button class="tier-chip prismatic" data-tier="prismatic">棱彩</button>
+          <button class="tier-chip gold" data-tier="gold">黄金</button>
+          <button class="tier-chip silver" data-tier="silver">白银</button>
+        </div>
+      </div>
+      <div class="codex-tags" id="codexTags"></div>
+      <div class="codex-grid" id="codexGrid"></div>
+    </section>
+  </main>
+
+  <!-- Modal: Manual Card Picker for Draft Round -->
+  <div class="modal-backdrop" id="cardPickerModal" hidden>
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="pickerModalTitle">选择本轮拿到的强化卡</h3>
+          <p class="modal-sub">支持从全部图鉴中选择，系统会立刻重算后续推荐搭配与避坑提醒</p>
+        </div>
+        <button class="icon-close" id="closeCardPicker">×</button>
+      </div>
+      <div class="modal-toolbar">
+        <div class="search-box wide">
+          <span class="search-ico">⌕</span>
+          <input type="text" id="modalCardSearch" placeholder="搜索强化卡名、俗称或标签..." autocomplete="off" />
+        </div>
+        <div class="tier-filter-group" id="modalTierFilter">
+          <button class="tier-chip active" data-tier="all">全部</button>
+          <button class="tier-chip prismatic" data-tier="prismatic">棱彩</button>
+          <button class="tier-chip gold" data-tier="gold">黄金</button>
+          <button class="tier-chip silver" data-tier="silver">白银</button>
+        </div>
+      </div>
+      <div class="modal-card-grid" id="modalCardGrid"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Patch & Sources Info -->
+  <div class="modal-backdrop" id="patchModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3>版本说明与实时数据来源</h3>
+          <p class="modal-sub" id="patchModalSub">当前汇总基准：2026 海克斯大乱斗 · Patch 26.12+</p>
+        </div>
+        <button class="icon-close" id="closePatchModal">×</button>
+      </div>
+      <div class="modal-body" id="patchModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>海克斯配卡站 · 专为「海克斯大乱斗」选卡联动打造</span>
+      <span id="ddragonStatus">图标引擎初始化中…</span>
+    </div>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
