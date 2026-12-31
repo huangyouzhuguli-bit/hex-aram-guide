@@ -1,8 +1,11 @@
 // Curated 2026 海克斯大乱斗 (ARAM: Mayhem) Champion Builds & Interactive First-Pick Routes
 // Every playstyle defines starterRoutes: if user picks card X first, we tell them IN ADVANCE
 // which follow-up cards to prioritize, how to pivot items, and what trap cards to avoid.
+// Merged with extra_champions.js at the bottom to cover ALL 173 official League of Legends champions!
 
-export const CHAMPIONS = [
+import { EXTRA_CHAMPIONS } from './extra_champions.js';
+
+const CURATED_CHAMPIONS = [
   // ==================== OP.GG 16.24 榜首 T1 王牌 ====================
   {
     id: 'TwistedFate',
@@ -2211,4 +2214,5 @@ export const CHAMPIONS = [
   }
 ];
 
+export const CHAMPIONS = [...CURATED_CHAMPIONS, ...EXTRA_CHAMPIONS];
 export const CHAMP_MAP = Object.fromEntries(CHAMPIONS.map(c => [c.id, c]));
