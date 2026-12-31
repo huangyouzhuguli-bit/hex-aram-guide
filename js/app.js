@@ -2,6 +2,7 @@ import { PATCH_META, ITEMS, ROLE_FILTERS } from './data/meta.js';
 import { AUGMENTS, AUGMENT_MAP } from './data/augments.js';
 import { COMBO_ARCHETYPES } from './data/combos.js';
 import { CHAMPIONS, CHAMP_MAP } from './data/champions.js';
+import { analyzeEnemyComp } from './data/counters.js';
 import { initDDragonVersion, getChampIconUrl, getItemIconUrl, onVersionLoaded } from './utils/ddragon.js';
 
 // ==================== App State ====================
@@ -30,6 +31,10 @@ const state = {
   selectedBuildIdx: 0,
   pickedRounds: [null, null, null, null], // augment ids for rounds 1..4
   dealOffer: null, // { roundIdx, cards: [id, id, id] }
+  enemyIds: [], // up to 5 enemy champion ids
+  enemyQuery: '',
+  wizardStep: 0, // 0=对面, 1=3级, 2=7级, 3=11级, 4=15级, 5=总结
+  builderViewAll: false,
   // Tree
   treeArchId: null,
   treeCardId: 'jeweled_gauntlet',
@@ -95,9 +100,12 @@ function itemChipHtml(itemId) {
 }
 
 // Compute dynamic follow-up recommendations & avoid list given picked cards + current champ/build
-function computeSynergyPlan(champ, build, pickedIds) {
+function computeSynergyPlan(champ, build, pickedIds, enemyIds = state.enemyIds) {
   const picked = pickedIds.filter(Boolean);
   const pickedSet = new Set(picked);
+  const enemyChamps = (enemyIds || []).map(id => CHAMP_MAP[id]).filter(Boolean);
+  const enemyAnalysis = analyzeEnemyComp(enemyChamps, champ, build);
+  const counterAugSet = new Set(enemyAnalysis?.counterAugIds || []);
 
   // Score every unpicked augment
   const scoreMap = new Map();
@@ -114,6 +122,15 @@ function computeSynergyPlan(champ, build, pickedIds) {
     if (!pickedSet.has(id) && AUGMENT_MAP[id]) {
       scoreMap.set(id, (scoreMap.get(id) || 0) + (60 - idx * 5));
       reasonMap.set(id, `${champ.name}本流派核心契合卡`);
+    }
+  });
+
+  // Enemy-comp counter boosts!
+  (enemyAnalysis?.counterAugIds || []).forEach((id) => {
+    if (!pickedSet.has(id) && AUGMENT_MAP[id] && !avoidMap.has(id)) {
+      scoreMap.set(id, (scoreMap.get(id) || 0) + 52);
+      const prev = reasonMap.get(id);
+      reasonMap.set(id, prev ? `【针对对面推荐】${prev}` : '【针对对面阵容】当前对面非常怕这张卡！');
     }
   });
 
@@ -151,11 +168,12 @@ function computeSynergyPlan(champ, build, pickedIds) {
 
   const recommendations = [...scoreMap.entries()]
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
+    .slice(0, 9)
     .map(([id, score]) => ({
       aug: AUGMENT_MAP[id],
       score,
       grade: score >= 130 ? 'S' : score >= 75 ? 'A' : 'B',
+      isCounterBoost: counterAugSet.has(id),
       reason: reasonMap.get(id) || '与当前阵容契合'
     }));
 
@@ -184,7 +202,7 @@ function computeSynergyPlan(champ, build, pickedIds) {
   const firstAug = picked[0] ? AUGMENT_MAP[picked[0]] : null;
   const itemPivot = firstAug?.itemPivot || null;
 
-  return { picked, recommendations, avoids, matchedArch, itemPivot };
+  return { picked, recommendations, avoids, matchedArch, itemPivot, enemyAnalysis, enemyChamps };
 }
 
 // Score a single candidate card during random deal simulation
@@ -296,10 +314,557 @@ function renderHeroList() {
       state.selectedBuildIdx = 0;
       state.pickedRounds = [null, null, null, null];
       state.dealOffer = null;
+      state.wizardStep = state.enemyIds.length ? 1 : 0;
       renderHeroList();
       renderBuilderMain();
     });
   });
+}
+
+function renderEnemyPanelHtml(plan) {
+  const enemies = plan.enemyChamps || [];
+  const analysis = plan.enemyAnalysis;
+  const q = state.enemyQuery.trim().toLowerCase();
+  const enemySet = new Set(state.enemyIds);
+  const dropdownMatches = q
+    ? CHAMPIONS.filter(c => !enemySet.has(c.id) && [c.name, c.title, c.id, ...(c.aliases || [])].join(' ').toLowerCase().includes(q)).slice(0, 7)
+    : [];
+
+  return `
+    <div class="panel-card enemy-panel">
+      <div class="block-head" style="margin-bottom:10px;">
+        <div>
+          <h2 class="block-title" style="color:#fda4af;">⚔ 对面是谁？（最多填 5 个 · 提前教你应付 & 怎么操作）</h2>
+          <p class="block-sub">输入对面英雄或外号（如：机器人、提莫、奶妈、塞恩、凯影、死歌），自动为你加出重伤/破甲/金身/水银靴和操作口诀！</p>
+        </div>
+        ${enemies.length ? `<button class="mini-toggle" id="btnClearEnemies">↺ 清空对面</button>` : ''}
+      </div>
+
+      <div class="enemy-top-row">
+        <div class="enemy-search-wrap">
+          <div class="search-box">
+            <span class="search-ico" style="color:#fda4af;">+</span>
+            <input type="text" id="enemySearchInput" value="${state.enemyQuery.replace(/"/g, '&quot;')}" placeholder="${enemies.length >= 5 ? '已满 5 个对面英雄' : '添加对面英雄/外号...'}" ${enemies.length >= 5 ? 'disabled' : ''} autocomplete="off" />
+          </div>
+          ${dropdownMatches.length ? `
+            <div class="enemy-dropdown" id="enemyDropdown">
+              ${dropdownMatches.map(c => `
+                <button class="enemy-opt" data-add-enemy="${c.id}">
+                  ${champImgHtml(c, '')}
+                  <span>${c.name}</span>
+                  <small>${c.title}</small>
+                </button>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+        <div class="enemy-slots-row">
+          ${enemies.map(e => `
+            <span class="enemy-slot-chip">
+              ${champImgHtml(e, '')}
+              <span>${e.name}</span>
+              <button data-remove-enemy="${e.id}" title="移除">×</button>
+            </span>
+          `).join('') || `<span style="font-size:12px;color:var(--text-muted);">还没添加对面阵容（加载界面时随手填 1~5 个就能实时应对）</span>`}
+        </div>
+      </div>
+
+      ${analysis ? `
+        <div class="enemy-analysis-grid">
+          <div>
+            <div class="enemy-alerts-list">
+              ${analysis.alerts.map(a => `
+                <div class="enemy-alert-box ${a.level}">
+                  <strong>${a.title}</strong>
+                  <span>${a.desc}</span>
+                </div>
+              `).join('')}
+            </div>
+            ${analysis.microTips.length ? `
+              <div class="enemy-micro-tips">
+                <div class="item-group-title" style="color:#fda4af;margin-bottom:2px;">🎮 局内实操口诀（看到对面这些人怎么打）</div>
+                ${analysis.microTips.map(t => `
+                  <div class="micro-tip-row">
+                    ${champImgHtml(t.champ, '')}
+                    <span>${t.text}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="counter-items-box">
+            <div class="item-group-title" style="color:var(--gold-bright);">🛡 针对这套对面 · 优先补这些克制装</div>
+            ${analysis.counterItems.length ? `
+              <div class="item-icons-row" style="flex-direction:column;align-items:stretch;">
+                ${analysis.counterItems.map(ci => {
+                  const it = ITEMS[ci.id];
+                  if (!it) return '';
+                  return `
+                    <div class="item-chip counter-item-badge">
+                      <img src="${getItemIconUrl(ci.id)}" alt="${it.name}" loading="lazy" onerror="window.__hexFallback(this,'item','${it.name.replace(/'/g, '')}','${it.cat}')" />
+                      <div>
+                        <div class="item-chip-name">${it.name}<span class="counter-tag">针对对面</span></div>
+                        <div class="item-chip-short">${ci.why}</div>
+                      </div>
+                    </div>`;
+                }).join('')}
+              </div>
+            ` : `<div style="font-size:12px;color:var(--text-muted);">目前没有必须变阵的极端威胁，按主线正常出装即可。</div>`}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderLayeredJourneyHtml(champ, build, plan, nextEmptyIdx) {
+  const ea = plan.enemyAnalysis;
+  const counterItems = ea?.counterItems || [];
+  const recBootId = counterItems.some(x => x.id === 3111) ? 3111
+    : counterItems.some(x => x.id === 3047) ? 3047
+    : counterItems.some(x => x.id === 3009) ? 3009
+    : build.boots;
+
+  // Picked cards or preview recommendations slice per layer
+  const starterPool = (build.bestStarterIds || []).filter(id => AUGMENT_MAP[id]).slice(0, 3)
+    .map((id, i) => ({ aug: AUGMENT_MAP[id], grade: i === 0 ? 'S' : 'A', isCounterBoost: false, reason: `${build.name} 首选开局，抓到直接定流派！` }));
+
+  const layerConfigs = [
+    {
+      idx: 0,
+      title: '第 1 层 · 3级开局',
+      cardHint: '先定流派引擎：拿了哪张点一下，下方第 2/3/4 层立刻自动帮你排好！',
+      cands: starterPool,
+      items: build.startItems,
+      counterInsert: null,
+      itemNote: '出门先买这些散件！前期出装倾向会引导系统多刷同类海克斯。'
+    },
+    {
+      idx: 1,
+      title: '第 2 层 · 7级中期',
+      cardHint: '围绕第 1 张卡找联动搭档（有红色【针对对面】标签优先考虑）',
+      cands: plan.recommendations.slice(0, 3),
+      items: [build.coreItems[0], recBootId].filter(Boolean),
+      counterInsert: counterItems[0] || null,
+      itemNote: recBootId !== build.boots
+        ? `已根据对面阵容自动建议把鞋子换成【${ITEMS[recBootId]?.name}】！`
+        : '做出第一件核心装 + 鞋子，战力开始成型。'
+    },
+    {
+      idx: 2,
+      title: '第 3 层 · 11级成型',
+      cardHint: '补足暴击/特效/急速乘区，或拿保命无敌卡防对面秒人',
+      cands: plan.recommendations.slice(state.pickedRounds[1] ? 0 : 3, state.pickedRounds[1] ? 3 : 6),
+      items: build.coreItems.slice(1, 3).filter(Boolean),
+      counterInsert: counterItems[1] || null,
+      itemNote: '核心三件套全部到位！此时你的海克斯联动伤害开始起飞。'
+    },
+    {
+      idx: 3,
+      title: '第 4 层 · 15级终局',
+      cardHint: '最后一张补短板：伤害够了拿保命/移速，缺伤害补斩杀',
+      cands: plan.recommendations.slice(state.pickedRounds[2] ? 0 : 6, state.pickedRounds[2] ? 3 : 9),
+      items: (build.luxuryItems || []).slice(0, 3),
+      counterInsert: counterItems[2] || null,
+      itemNote: '收尾神装阶段：优先根据对面坦度/回血/爆发补最后两件！'
+    }
+  ];
+
+  const makeCounterChip = (ci) => {
+    if (!ci || !ITEMS[ci.id]) return '';
+    const it = ITEMS[ci.id];
+    return `
+      <div class="item-chip counter-item-badge" title="${ci.why}">
+        <img src="${getItemIconUrl(ci.id)}" alt="${it.name}" loading="lazy" onerror="window.__hexFallback(this,'item','${it.name.replace(/'/g, '')}','${it.cat}')" />
+        <div>
+          <div class="item-chip-name">${it.name}<span class="counter-tag">针对</span></div>
+          <div class="item-chip-short">${ci.why}</div>
+        </div>
+      </div>`;
+  };
+
+  return `
+    <div class="journey-list">
+      ${layerConfigs.map(lc => {
+        const pickedId = state.pickedRounds[lc.idx];
+        const pickedAug = pickedId ? AUGMENT_MAP[pickedId] : null;
+        const isActive = lc.idx === nextEmptyIdx;
+        const candsToShow = lc.cands.length ? lc.cands : plan.recommendations.slice(0, 3);
+        const alreadyInItems = lc.counterInsert && lc.items.includes(lc.counterInsert.id);
+
+        return `
+          <div class="journey-layer ${pickedAug ? 'done' : ''} ${isActive ? 'active' : ''}">
+            <div class="layer-header">
+              <div class="layer-step-badge">
+                <span class="layer-step-num">${pickedAug ? '✓' : lc.idx + 1}</span>
+                <span>${lc.title}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;color:var(--text-muted);">${lc.cardHint}</span>
+                <button class="mini-toggle" data-open-picker="${lc.idx}">${pickedAug ? '更换本层卡' : '+ 自选任意卡'}</button>
+              </div>
+            </div>
+
+            ${pickedAug ? `
+              <div class="layer-picked-row ${pickedAug.tier}">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                    <strong style="font-size:14px;">已选：${pickedAug.name}</strong>
+                    <span class="rarity-pill ${pickedAug.tier}">${TIER_LABEL[pickedAug.tier]}</span>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-dim);margin-top:2px;">${pickedAug.effect}</div>
+                </div>
+                <button class="slot-clear" data-clear-idx="${lc.idx}" title="撤回此卡">×</button>
+              </div>
+            ` : `
+              <div class="layer-cands-grid">
+                ${candsToShow.map(item => `
+                  <button class="aug-card ${item.aug.tier}" data-layer-pick="${item.aug.id}" data-layer-idx="${lc.idx}">
+                    <div class="aug-top">
+                      <span class="aug-name">${item.aug.name}</span>
+                      <span style="display:inline-flex;gap:4px;align-items:center;">
+                        ${item.isCounterBoost ? '<span class="enemy-boost-tag">针对对面</span>' : ''}
+                        <span class="grade-badge ${item.grade}">${item.grade}</span>
+                        <span class="rarity-pill ${item.aug.tier}">${TIER_LABEL[item.aug.tier]}</span>
+                      </span>
+                    </div>
+                    <div class="aug-effect">${item.aug.effect}</div>
+                    <div class="aug-reason">${item.reason}</div>
+                  </button>
+                `).join('')}
+              </div>
+            `}
+
+            <div class="layer-arrow">↓ 这一层紧跟着买这些装备</div>
+            <div class="layer-items-strip">
+              ${lc.items.map(itemChipHtml).join('')}
+              ${lc.counterInsert && !alreadyInItems ? makeCounterChip(lc.counterInsert) : ''}
+              <span class="layer-item-note">💡 ${lc.itemNote}</span>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderStepWizardHtml(champ, build, plan) {
+  const ea = plan.enemyAnalysis;
+  const counterItems = ea?.counterItems || [];
+  const recBootId = counterItems.some(x => x.id === 3111) ? 3111
+    : counterItems.some(x => x.id === 3047) ? 3047
+    : counterItems.some(x => x.id === 3009) ? 3009
+    : build.boots;
+
+  const starterPool = (build.bestStarterIds || []).filter(id => AUGMENT_MAP[id]).slice(0, 3)
+    .map((id, i) => ({ aug: AUGMENT_MAP[id], grade: i === 0 ? 'S' : 'A', isCounterBoost: false, reason: `${build.name} 首选开局，抓到直接定流派！` }));
+
+  const roundDefs = [
+    {
+      step: 1, idx: 0, short: '3级·卡1', title: '第 1 步（3 级）· 选开局卡 ＋ 买出门装',
+      hint: '点下面你拿到的第 1 张卡，会自动跳到 7 级告诉你下一步！',
+      cands: starterPool,
+      items: build.startItems,
+      counterInsert: null,
+      itemNote: '先买这些出门散件，出装倾向会引导系统多刷同类海克斯。',
+      itemLabel: '出门立刻买'
+    },
+    {
+      step: 2, idx: 1, short: '7级·卡2', title: '第 2 步（7 级）· 选联动卡 ＋ 首件装备与鞋子',
+      hint: '围绕你刚拿的第 1 张卡挑搭档（带【针对对面】标签优先拿）',
+      cands: plan.recommendations.slice(0, 3),
+      items: [build.coreItems[0], recBootId].filter(Boolean),
+      counterInsert: counterItems[0] || null,
+      itemNote: recBootId !== build.boots
+        ? `已根据对面阵容，自动建议把鞋子换成【${ITEMS[recBootId]?.name}】！`
+        : '先合成第一件核心装 + 鞋子，中期立刻发力。',
+      itemLabel: '这一阶段马上买'
+    },
+    {
+      step: 3, idx: 2, short: '11级·卡3', title: '第 3 步（11 级）· 补乘区/保命 ＋ 核心大件成型',
+      hint: '伤害够了补无敌/护盾卡防暴毙，缺伤害继续叠暴击/急速！',
+      cands: plan.recommendations.slice(0, 3),
+      items: build.coreItems.slice(1, 3).filter(Boolean),
+      counterInsert: counterItems[1] || null,
+      itemNote: '核心三件套到位，你的海克斯联动伤害开始质变！',
+      itemLabel: '核心大件继续补'
+    },
+    {
+      step: 4, idx: 3, short: '15级·卡4', title: '第 4 步（15 级）· 最后一卡 ＋ 终局神装收尾',
+      hint: '补齐最后短板，准备决胜团！',
+      cands: plan.recommendations.slice(0, 3),
+      items: (build.luxuryItems || []).slice(0, 3),
+      counterInsert: counterItems[2] || null,
+      itemNote: '收尾神装：根据对面坦度/回血/刺客选最后两件。',
+      itemLabel: '最后两件收尾装'
+    }
+  ];
+
+  const makeCounterChip = (ci) => {
+    if (!ci || !ITEMS[ci.id]) return '';
+    const it = ITEMS[ci.id];
+    return `
+      <div class="item-chip counter-item-badge" title="${ci.why}">
+        <img src="${getItemIconUrl(ci.id)}" alt="${it.name}" loading="lazy" onerror="window.__hexFallback(this,'item','${it.name.replace(/'/g, '')}','${it.cat}')" />
+        <div>
+          <div class="item-chip-name">${it.name}<span class="counter-tag">针对</span></div>
+          <div class="item-chip-short">${ci.why}</div>
+        </div>
+      </div>`;
+  };
+
+  const s = state.wizardStep;
+  const barNodes = [
+    { step: 0, top: '加载', label: '对面是谁', sub: plan.enemyChamps.length ? `已填 ${plan.enemyChamps.length} 人` : '可跳过', done: plan.enemyChamps.length > 0 },
+    ...roundDefs.map(r => {
+      const aid = state.pickedRounds[r.idx];
+      return {
+        step: r.step,
+        top: r.short,
+        label: aid ? AUGMENT_MAP[aid].name : '选卡+出装',
+        sub: aid ? '已完成' : '待进行',
+        done: Boolean(aid)
+      };
+    })
+  ];
+
+  let stageHtml = '';
+  if (s === 0) {
+    stageHtml = `
+      ${renderEnemyPanelHtml(plan)}
+      <div class="wizard-nav-footer" style="margin-top:12px;">
+        <span style="font-size:12px;color:var(--text-muted);">提示：对面没看清也可以先跳过，随时点上方进度条回来补。</span>
+        <button class="action-btn primary" data-wiz-goto="1">
+          ${plan.enemyChamps.length ? '下一步：进入 3 级选卡 →' : '先不填对面，直接进 3 级选卡 →'}
+        </button>
+      </div>
+    `;
+  } else if (s >= 1 && s <= 4) {
+    const rd = roundDefs[s - 1];
+    const pickedId = state.pickedRounds[rd.idx];
+    const pickedAug = pickedId ? AUGMENT_MAP[pickedId] : null;
+    const cands = rd.cands.length ? rd.cands : plan.recommendations.slice(0, 3);
+    const alreadyIn = rd.counterInsert && rd.items.includes(rd.counterInsert.id);
+
+    // Compact avoid reminder (max 3 pills so it stays calm!)
+    const miniAvoids = plan.avoids.slice(0, 3);
+
+    stageHtml = `
+      <div class="wizard-stage-card">
+        <div class="block-head" style="margin-bottom:10px;">
+          <div>
+            <h2 class="block-title" style="font-size:16px;">${rd.title}</h2>
+            <p class="block-sub">${rd.hint}</p>
+          </div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;">
+            <button class="action-btn primary" id="btnDealRandom" style="padding:6px 11px;font-size:12px;">🎲 模拟发牌</button>
+            <button class="compact-toggle-link" data-open-picker="${rd.idx}">+ 表外自选</button>
+          </div>
+        </div>
+
+        ${state.dealOffer && state.dealOffer.roundIdx === rd.idx ? `
+          <div class="deal-sim-box" style="margin-top:0;margin-bottom:12px;">
+            <div class="block-head" style="margin-bottom:6px;">
+              <strong style="color:#7dd3fc;">🎲 模拟发牌三选一（系统已标注联动评级）</strong>
+              <button class="mini-toggle" id="btnRerollDeal">↻ 换一批</button>
+            </div>
+            <div class="deal-cards-row">
+              ${state.dealOffer.cards.map(cid => {
+                const aug = AUGMENT_MAP[cid];
+                const ev = evaluateDealCandidate(cid, plan, build);
+                return `
+                  <button class="aug-card ${aug.tier}" data-deal-pick="${cid}">
+                    <div class="aug-top">
+                      <span class="aug-name">${aug.name}</span>
+                      <span class="grade-badge ${ev.cls}">${ev.badge}</span>
+                    </div>
+                    <div class="aug-effect">${aug.effect}</div>
+                    <div class="aug-reason">${ev.note}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${pickedAug ? `
+          <div class="layer-picked-row ${pickedAug.tier}">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                <strong style="font-size:15px;">✔ 已选：${pickedAug.name}</strong>
+                <span class="rarity-pill ${pickedAug.tier}">${TIER_LABEL[pickedAug.tier]}</span>
+              </div>
+              <div style="font-size:12.5px;color:var(--text-dim);margin-top:3px;">${pickedAug.effect}</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button class="compact-toggle-link" data-open-picker="${rd.idx}">重选</button>
+              <button class="slot-clear" data-clear-idx="${rd.idx}" title="撤回此卡">×</button>
+            </div>
+          </div>
+        ` : `
+          <div class="layer-cands-grid">
+            ${cands.map(item => `
+              <button class="aug-card ${item.aug.tier}" data-wiz-pick="${item.aug.id}" data-wiz-idx="${rd.idx}">
+                <div class="aug-top">
+                  <span class="aug-name">${item.aug.name}</span>
+                  <span style="display:inline-flex;gap:4px;align-items:center;">
+                    ${item.isCounterBoost ? '<span class="enemy-boost-tag">针对对面</span>' : ''}
+                    <span class="grade-badge ${item.grade}">${item.grade}</span>
+                    <span class="rarity-pill ${item.aug.tier}">${TIER_LABEL[item.aug.tier]}</span>
+                  </span>
+                </div>
+                <div class="aug-effect">${item.aug.effect}</div>
+                <div class="aug-reason">${item.reason}</div>
+              </button>
+            `).join('')}
+          </div>
+        `}
+
+        <div class="layer-arrow">↓ ${rd.itemLabel}（选完卡紧跟着买）</div>
+        <div class="layer-items-strip">
+          ${rd.items.map(itemChipHtml).join('')}
+          ${rd.counterInsert && !alreadyIn ? makeCounterChip(rd.counterInsert) : ''}
+          <span class="layer-item-note">💡 ${rd.itemNote}</span>
+        </div>
+
+        ${(s >= 2 && build.thresholdNote) ? `
+          <div class="threshold-box" style="margin-top:10px;margin-bottom:0;">
+            <div class="threshold-head">
+              <strong>🎯 本流派成型阈值</strong>
+              ${build.sourceCredit ? `<span class="source-tag">${build.sourceCredit}</span>` : ''}
+            </div>
+            <div class="threshold-text">${build.thresholdNote}</div>
+          </div>
+        ` : ''}
+
+        ${(s >= 2 && build.variantBuilds?.length) ? `
+          <div class="variants-block" style="margin-top:10px;margin-bottom:0;">
+            <div class="item-group-title" style="color:var(--gold-bright);margin-bottom:6px;">🔀 分支六神装（按你抽到的搭档卡高亮）</div>
+            <div class="variants-list">
+              ${build.variantBuilds.map(vb => {
+                const matched = vb.triggerId && state.pickedRounds.includes(vb.triggerId);
+                return `
+                  <div class="variant-row ${matched ? 'matched' : ''}">
+                    <div class="variant-label">${matched ? '✅ ' : ''}${vb.label}</div>
+                    <div class="item-icons-row">${vb.items.map(itemChipHtml).join('')}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${miniAvoids.length ? `
+          <div class="avoid-strip" style="margin-top:10px;padding:8px 11px;">
+            <div class="avoid-title" style="margin-bottom:4px;font-size:11.5px;">⚠ 别误拿：${miniAvoids.map(a => `<strong>${a.aug.name}</strong>`).join('、')}</div>
+          </div>
+        ` : ''}
+
+        <div class="wizard-nav-footer">
+          <button class="action-btn" data-wiz-goto="${s - 1}">← 上一步</button>
+          <span style="font-size:12px;color:var(--text-muted);">
+            技能加点：<strong>${build.skillOrder}</strong>
+          </span>
+          <button class="action-btn primary" data-wiz-goto="${s === 4 ? 5 : s + 1}">
+            ${s === 4 ? '完成！看本局总览 →' : `下一步：${s === 1 ? '7级' : s === 2 ? '11级' : '15级'}选卡 →`}
+          </button>
+        </div>
+      </div>
+    `;
+  } else {
+    // Step 5: Clean Final Summary
+    stageHtml = `
+      <div class="wizard-stage-card">
+        <div class="block-head" style="margin-bottom:10px;">
+          <div>
+            <h2 class="block-title" style="font-size:16px;">🎉 本局成型总览 · ${champ.name} · ${build.name}</h2>
+            <p class="block-sub">可直接点右上角「复制配卡」发给开黑队友，或点上面步骤回去微调。</p>
+          </div>
+          <button class="action-btn" id="btnResetDraft">↺ 新开一局</button>
+        </div>
+        <div class="summary-grid-2">
+          <div class="item-group">
+            <div class="item-group-title">4 轮海克斯卡片</div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              ${PATCH_META.draftRounds.map((rd, idx) => {
+                const a = state.pickedRounds[idx] ? AUGMENT_MAP[state.pickedRounds[idx]] : null;
+                return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
+                  <span style="color:var(--text-muted);">第 ${rd.round} 轮 (${rd.level})</span>
+                  ${a ? `<strong>${a.name} <span class="rarity-pill ${a.tier}">${TIER_LABEL[a.tier]}</span></strong>` : `<button class="mini-toggle" data-wiz-goto="${idx + 1}">去选</button>`}
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="item-group">
+            <div class="item-group-title">完整推荐出装 & 鞋子</div>
+            <div class="item-icons-row">${[...build.coreItems, recBootId, ...(build.luxuryItems || []).slice(0, 2)].map(itemChipHtml).join('')}</div>
+          </div>
+        </div>
+        ${plan.enemyAnalysis?.microTips?.length ? `
+          <div class="enemy-micro-tips" style="margin-top:12px;">
+            <div class="item-group-title" style="color:#fda4af;">🎮 对阵操作口诀</div>
+            ${plan.enemyAnalysis.microTips.map(t => `<div class="micro-tip-row">${champImgHtml(t.champ, '')}<span>${t.text}</span></div>`).join('')}
+          </div>
+        ` : ''}
+        <div class="tips-row">
+          <div class="tip-box"><strong>✔ 核心玩法：</strong>${build.tips}</div>
+          <div class="tip-box warn"><strong>⚠ 避坑提示：</strong>${build.trapNote}</div>
+        </div>
+        <div class="wizard-nav-footer">
+          <button class="action-btn" data-wiz-goto="4">← 回看 15 级</button>
+          <button class="action-btn primary" data-wiz-goto="0">↺ 修改对面阵容</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Compact rough roadmap rows for non-active steps (calm 1-line preview!)
+  const roadmapRows = roundDefs
+    .filter(r => r.step !== s && s !== 5)
+    .map(r => {
+      const aid = state.pickedRounds[r.idx];
+      const itemNames = r.items.map(id => ITEMS[id]?.name).filter(Boolean).join(' + ');
+      return `
+        <button class="roadmap-row ${aid ? 'done' : ''}" data-wiz-goto="${r.step}">
+          <span><strong>${aid ? '✓ ' : ''}${r.short}</strong> · ${aid ? `已选【${AUGMENT_MAP[aid].name}】` : `推荐：${r.cands.slice(0, 2).map(x => x.aug.name).join(' / ')}`}</span>
+          <span style="color:#7dd3fc;">出装：${itemNames} →</span>
+        </button>
+      `;
+    }).join('');
+
+  return `
+    <div class="panel-card" style="padding:14px 16px;">
+      <div class="block-head" style="margin-bottom:10px;">
+        <div>
+          <span style="font-size:13px;font-weight:800;color:var(--gold-bright);">🎮 跟着游戏流程走 · 一步一步看，不眼花</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="compact-toggle-link ${state.builderViewAll ? 'active' : ''}" id="btnToggleViewAll">☰ 展开全览</button>
+          <button class="compact-toggle-link" id="btnResetDraft">↺ 重置</button>
+        </div>
+      </div>
+
+      <div class="wizard-bar">
+        ${barNodes.map(n => `
+          <button class="wiz-node ${n.done ? 'done' : ''} ${s === n.step ? 'active' : ''}" data-wiz-goto="${n.step}">
+            <div class="wiz-node-top"><span>${n.top}</span><span>${n.done ? '✓' : ''}</span></div>
+            <div class="wiz-node-label">${n.label}</div>
+            <div class="wiz-node-sub">${n.sub}</div>
+          </button>
+        `).join('')}
+      </div>
+
+      ${stageHtml}
+
+      ${roadmapRows ? `
+        <div class="roadmap-mini">
+          <div style="font-size:11px;color:var(--text-muted);padding-left:2px;">后续大概路线预览（点任意一行可提前查看）：</div>
+          ${roadmapRows}
+        </div>
+      ` : ''}
+    </div>
+  `;
 }
 
 function renderBuilderMain() {
@@ -346,14 +911,19 @@ function renderBuilderMain() {
       </div>
     </div>
 
-    <!-- Killer Feature: Interactive 4-Round Augment Draft & Advance Synergy Planner -->
+    ${state.builderViewAll ? `
+    <!-- Enemy Comp Counter Analyzer -->
+    ${renderEnemyPanelHtml(plan)}
+
+    <!-- Full Overview Mode: All 4 Stacked Card -> Item Layers -->
     <div class="panel-card draft-card">
       <div class="block-head">
         <div>
-          <h2 class="block-title">◈ 选卡联动推演台 · 选了第 1 张，提前告诉你后面怎么配</h2>
-          <p class="block-sub">点下方任意一张“开局推荐卡”或“模拟发牌”，立刻锁定后续第 2/3/4 轮联动卡与避坑警告！</p>
+          <h2 class="block-title">◈ 全览模式 · 一层层选卡与对应出装路线</h2>
+          <p class="block-sub">觉得眼花？点右上角切回「一步步模式」，跟着游戏进度每次只看当前一屏！</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="compact-toggle-link active" id="btnToggleViewAll">← 返回一步步模式</button>
           <button class="action-btn primary" id="btnDealRandom" ${nextEmptyIdx === -1 ? 'disabled' : ''}>🎲 模拟发牌（第${nextEmptyIdx === -1 ? 4 : nextEmptyIdx + 1}轮）</button>
           <button class="action-btn" id="btnResetDraft">↺ 重置选卡</button>
         </div>
@@ -364,46 +934,20 @@ function renderBuilderMain() {
           <div class="route-label">
             ${firstPicked
               ? `🔒 已锁定联动方向：${plan.matchedArch ? `${plan.matchedArch.emoji} ${plan.matchedArch.name}` : `${champ.name} · ${build.name}`}`
-              : '⚡ 尚未锁定第 1 张卡：先点下面任一张开局卡，或点右上角「模拟发牌」开始'}
+              : '⚡ 还没选第 1 张卡：直接从【第 1 层】里点你拿到的卡，或点右上角「模拟发牌」'}
           </div>
           <div class="route-hint">
             ${firstPicked
-              ? (plan.matchedArch ? plan.matchedArch.tagline : '系统已根据你选的卡实时重排后续推荐与冲突红牌。')
-              : '提示：如果游戏中刷到了表外冷门卡，直接点对应轮次格子里的「+ 自选任意卡」。'}
+              ? (plan.matchedArch ? plan.matchedArch.tagline : '系统已根据你选的卡实时重排后面几层与出装提示。')
+              : '如果游戏里刷到列表外的冷门卡，点该层右上角的「+ 自选任意卡」即可。'}
           </div>
         </div>
         ${plan.itemPivot ? `<span class="meta-chip gold">同步出装 → ${plan.itemPivot.label}</span>` : ''}
       </div>
 
-      <!-- 4 Draft Slots -->
-      <div class="draft-slots">
-        ${PATCH_META.draftRounds.map((rd, idx) => {
-          const aid = state.pickedRounds[idx];
-          const aug = aid ? AUGMENT_MAP[aid] : null;
-          const isActive = idx === nextEmptyIdx;
-          return `
-            <div class="draft-slot ${aug ? `filled ${aug.tier}` : ''} ${isActive ? 'active-round' : ''}">
-              <div>
-                <div class="slot-head">
-                  <span class="slot-round-tag">第 ${rd.round} 轮 · ${rd.level}</span>
-                  ${aug ? `<button class="slot-clear" data-clear-idx="${idx}" title="撤回此卡">×</button>` : ''}
-                </div>
-                ${aug
-                  ? `<div class="slot-card-name">${aug.name} <span class="rarity-pill ${aug.tier}" style="margin-left:4px;">${TIER_LABEL[aug.tier]}</span></div>
-                     <div class="slot-card-effect">${aug.effect}</div>`
-                  : `<div style="margin-top:8px;font-size:12px;color:var(--text-muted);">${rd.role}</div>`}
-              </div>
-              ${aug
-                ? `<button class="slot-empty-cta" data-open-picker="${idx}" style="margin-top:8px;">更换本轮卡</button>`
-                : `<button class="slot-empty-cta" data-open-picker="${idx}">+ 自选任意卡</button>`}
-            </div>
-          `;
-        }).join('')}
-      </div>
-
       <!-- Optional Random Deal Panel -->
       ${state.dealOffer ? `
-        <div class="deal-sim-box">
+        <div class="deal-sim-box" style="margin-top:0;margin-bottom:12px;">
           <div class="block-head" style="margin-bottom:6px;">
             <strong style="color:#7dd3fc;">🎲 模拟发牌 · 请为第 ${state.dealOffer.roundIdx + 1} 轮三选一（系统已为你标注联动评级）</strong>
             <button class="mini-toggle" id="btnRerollDeal">↻ 刷新一次发牌</button>
@@ -428,43 +972,8 @@ function renderBuilderMain() {
         </div>
       ` : ''}
 
-      <!-- Dynamic Recommendations: Before picking = Best Starter; After picking = Advance Follow-ups -->
-      <div style="margin-top:16px;">
-        <div class="block-head" style="margin-bottom:10px;">
-          <div>
-            <h3 class="block-title" style="font-size:14.5px;color:${firstPicked ? '#7dd3fc' : 'var(--gold-bright)'};">
-              ${firstPicked
-                ? '⑂ 提前锁定：接下来最应该搭配的后续卡（点一下直接放入下一轮）'
-                : '① 第 1 轮最值得抓的开局核心卡（点击立即预览后续全部搭配）'}
-            </h3>
-          </div>
-        </div>
-        <div class="${firstPicked ? 'followup-grid' : 'starter-grid'}">
-          ${(firstPicked
-            ? plan.recommendations
-            : (build.bestStarterIds || []).filter(id => AUGMENT_MAP[id]).map((id, i) => ({
-                aug: AUGMENT_MAP[id],
-                grade: i < 2 ? 'S' : 'A',
-                reason: `${build.name} 核心开局！${AUGMENT_MAP[id].synergyNote.split('！')[0]}`
-              }))
-          ).map(item => `
-            <button class="aug-card ${item.aug.tier}" data-quick-pick="${item.aug.id}">
-              <div class="aug-top">
-                <span class="aug-name">${item.aug.name}</span>
-                <span style="display:inline-flex;gap:4px;align-items:center;">
-                  <span class="grade-badge ${item.grade}">${item.grade}级</span>
-                  <span class="rarity-pill ${item.aug.tier}">${TIER_LABEL[item.aug.tier]}</span>
-                </span>
-              </div>
-              <div class="aug-alias">${item.aug.alias} · ${item.aug.en}</div>
-              <div class="aug-effect">${item.aug.effect}</div>
-              <div class="aug-reason">${item.reason}</div>
-            </button>
-          `).join('')}
-        </div>
-      </div>
+      ${renderLayeredJourneyHtml(champ, build, plan, nextEmptyIdx)}
 
-      <!-- Avoid / Trap Warnings -->
       ${plan.avoids.length ? `
         <div class="avoid-strip">
           <div class="avoid-title">⚠ 避坑红牌：当前局面千万别拿这些卡（防止冲突废卡）</div>
@@ -476,9 +985,10 @@ function renderBuilderMain() {
         </div>
       ` : ''}
     </div>
+    ` : renderStepWizardHtml(champ, build, plan)}
 
-    <!-- Recommended Item Build -->
-    <div class="panel-card">
+    <!-- Full Recommended Item Build (only shown in Full Overview mode to avoid clutter) -->
+    ${state.builderViewAll ? `<div class="panel-card">` : `<div class="panel-card" hidden>`}
       <div class="block-head">
         <div>
           <h2 class="block-title">⛨ 推荐出装路线 · ${build.name}</h2>
@@ -564,7 +1074,8 @@ function renderBuilderMain() {
     const pickedNames = state.pickedRounds.map((id, i) => `R${i + 1}:${id ? AUGMENT_MAP[id].name : '待选'}`).join(' / ');
     const recNames = plan.recommendations.slice(0, 4).map(r => r.aug.name).join('、');
     const coreNames = build.coreItems.map(id => ITEMS[id]?.name).filter(Boolean).join(' → ');
-    const txt = `【海克斯配卡站】${champ.name} · ${build.name}\n已选：${pickedNames}\n后续推荐：${recNames}\n核心出装：${coreNames}（${ITEMS[build.boots]?.name || ''}）`;
+    const enemyNames = (plan.enemyChamps || []).map(e => e.name).join('、');
+    const txt = `【海克斯配卡站】${champ.name} · ${build.name}${enemyNames ? `\n对面：${enemyNames}` : ''}\n已选：${pickedNames}\n后续推荐：${recNames}\n核心出装：${coreNames}（${ITEMS[build.boots]?.name || ''}）`;
     navigator.clipboard?.writeText(txt).then(() => toast('已复制配卡方案，快去分享给队友！')).catch(() => toast(txt.slice(0, 42) + '…'));
   });
 
@@ -573,6 +1084,104 @@ function renderBuilderMain() {
       state.selectedBuildIdx = Number(btn.dataset.bidx);
       state.pickedRounds = [null, null, null, null];
       state.dealOffer = null;
+      state.wizardStep = state.enemyIds.length ? 1 : 0;
+      renderBuilderMain();
+    });
+  });
+
+  container.querySelectorAll('[data-wiz-goto]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.wizardStep = Number(btn.dataset.wizGoto);
+      state.dealOffer = null;
+      renderBuilderMain();
+    });
+  });
+
+  container.querySelectorAll('[data-wiz-pick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.wizPick;
+      const idx = Number(btn.dataset.wizIdx);
+      state.pickedRounds[idx] = id;
+      state.dealOffer = null;
+      state.wizardStep = Math.min(5, idx + 2);
+      toast(`已选【${AUGMENT_MAP[id].name}】，已为你进入${idx === 3 ? '本局成型总览' : `下一步（第 ${idx + 2} 张卡）`}！`);
+      renderBuilderMain();
+    });
+  });
+
+  const btnToggleView = container.querySelector('#btnToggleViewAll');
+  if (btnToggleView) {
+    btnToggleView.addEventListener('click', () => {
+      state.builderViewAll = !state.builderViewAll;
+      renderBuilderMain();
+    });
+  }
+
+  const enemyInput = container.querySelector('#enemySearchInput');
+  if (enemyInput) {
+    enemyInput.addEventListener('input', (e) => {
+      state.enemyQuery = e.target.value;
+      const pos = e.target.selectionStart || state.enemyQuery.length;
+      renderBuilderMain();
+      const next = document.getElementById('enemySearchInput');
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(pos, pos); } catch { /* ignore */ }
+      }
+    });
+    enemyInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        const q = (enemyInput.value || '').trim().toLowerCase();
+        if (!q) return;
+        const enemySet = new Set(state.enemyIds);
+        const match = CHAMPIONS.find(c => !enemySet.has(c.id) && [c.name, c.title, c.id, ...(c.aliases || [])].join(' ').toLowerCase().includes(q));
+        if (match && state.enemyIds.length < 5) {
+          e.preventDefault();
+          state.enemyIds.push(match.id);
+          state.enemyQuery = '';
+          toast(`已加入对面【${match.name}】，已自动计算应对出装与操作！`);
+          renderBuilderMain();
+        }
+      }
+    });
+  }
+
+  container.querySelectorAll('[data-add-enemy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const eid = btn.dataset.addEnemy;
+      if (state.enemyIds.length < 5 && !state.enemyIds.includes(eid)) {
+        state.enemyIds.push(eid);
+        toast(`已加入对面【${CHAMP_MAP[eid]?.name || eid}】，已自动计算应对出装与操作！`);
+      }
+      state.enemyQuery = '';
+      renderBuilderMain();
+    });
+  });
+
+  container.querySelectorAll('[data-remove-enemy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.enemyIds = state.enemyIds.filter(id => id !== btn.dataset.removeEnemy);
+      renderBuilderMain();
+    });
+  });
+
+  const btnClearEnemies = container.querySelector('#btnClearEnemies');
+  if (btnClearEnemies) {
+    btnClearEnemies.addEventListener('click', () => {
+      state.enemyIds = [];
+      state.enemyQuery = '';
+      toast('已清空对面阵容');
+      renderBuilderMain();
+    });
+  }
+
+  container.querySelectorAll('[data-layer-pick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.layerPick;
+      const idx = Number(btn.dataset.layerIdx);
+      state.pickedRounds[idx] = id;
+      state.dealOffer = null;
+      toast(`第 ${idx + 1} 层已选【${AUGMENT_MAP[id].name}】，下方后续层已同步更新！`);
       renderBuilderMain();
     });
   });
@@ -608,12 +1217,16 @@ function renderBuilderMain() {
     });
   });
 
-  container.querySelector('#btnResetDraft').addEventListener('click', () => {
-    state.pickedRounds = [null, null, null, null];
-    state.dealOffer = null;
-    toast('已重置本局选卡');
-    renderBuilderMain();
-  });
+  const btnReset = container.querySelector('#btnResetDraft');
+  if (btnReset) {
+    btnReset.addEventListener('click', () => {
+      state.pickedRounds = [null, null, null, null];
+      state.dealOffer = null;
+      state.wizardStep = state.enemyIds.length ? 1 : 0;
+      toast('已重置本局选卡');
+      renderBuilderMain();
+    });
+  }
 
   const btnDeal = container.querySelector('#btnDealRandom');
   if (btnDeal) {
@@ -635,6 +1248,7 @@ function renderBuilderMain() {
       const idx = state.dealOffer.roundIdx;
       state.pickedRounds[idx] = id;
       state.dealOffer = null;
+      state.wizardStep = Math.min(5, idx + 2);
       toast(`第 ${idx + 1} 轮选定【${AUGMENT_MAP[id].name}】！`);
       renderBuilderMain();
     });
@@ -714,6 +1328,7 @@ function renderModalCardGrid() {
       const id = btn.dataset.modalPick;
       state.pickedRounds[state.pickerRoundIdx] = id;
       state.dealOffer = null;
+      if (!state.builderViewAll) state.wizardStep = Math.min(5, state.pickerRoundIdx + 2);
       document.getElementById('cardPickerModal').hidden = true;
       toast(`第 ${state.pickerRoundIdx + 1} 轮已选【${AUGMENT_MAP[id].name}】`);
       renderBuilderMain();
